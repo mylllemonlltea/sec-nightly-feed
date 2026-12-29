@@ -62,7 +62,7 @@ def accession_dir(fname):
     seg = fname.split("/")
     if len(seg) < 4:
         return None, None
-    return seg[2], seg[3].replace("-", "")
+    return seg[2], seg[3].replace("-", "").split(".")[0]
 
 
 def xml_paths_for(cik, acc, fname):
