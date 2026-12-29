@@ -33,7 +33,7 @@ COLUMNS = ["ticker", "traded", "filed", "code", "shares", "price", "usd",
            "officer", "director", "tenpct", "title", "cik", "company"]
 
 
-def fetch(url, tries=3):
+def fetch(url, tries=3, retry_http=False):
     last = None
     for i in range(tries):
         try:
@@ -43,7 +43,7 @@ def fetch(url, tries=3):
         except urllib.error.HTTPError as exc:
             # 403/404 will not fix themselves on retry (missing index file
             # or undeclared-tool block); fail fast instead of stalling.
-            if exc.code in (403, 404):
+            if exc.code in (403, 404) and not retry_http:
                 raise RuntimeError("fetch failed %s: HTTP %s" % (url, exc.code))
             last = exc
             time.sleep(1.5 * (i + 1))
@@ -80,7 +80,7 @@ def xml_paths_for(cik, acc, fname):
         return [fname]
     url = "%s/Archives/edgar/data/%s/%s/index.json" % (BASE, cik, acc)
     try:
-        doc = json.loads(fetch(url))
+        doc = json.loads(fetch(url, tries=4, retry_http=True))
     except Exception:
         return []
     items = doc.get("directory", {}).get("item", [])
@@ -189,7 +189,7 @@ def collect_filing(entry):
     rows = []
     for xp in xml_paths_for(pcik, acc, fname):
         try:
-            rows.extend(parse_form4(fetch(BASE + "/Archives/" + xp)))
+            rows.extend(parse_form4(fetch(BASE + "/Archives/" + xp, tries=4, retry_http=True)))
         except Exception:
             continue
     return rows
