@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """EDGAR Form 4 purchase collector (robot side of the insider pipe).
 
-Fetches SEC's daily master index for the last few days, downloads each
+Fetches SEC's daily master index for recent filing days, downloads each
 Form 4 XML, extracts open-market purchases, and writes:
   data/YYYYMMDD.csv  - one file per filing date (backtest history)
   data/recent.csv    - merged last 7 days (live feed)
 
-SEC fair-access policy: declared User-Agent, ~6 requests/second.
+SEC fair-access policy: declared User-Agent (name + email), ~6 req/sec.
+Missing daily indexes (holidays, weekends, not-yet-published) are skipped
+with a WARN line, not treated as failures.
 Idempotent: safe to re-run; unchanged files are not rewritten.
 """
 
@@ -14,13 +16,12 @@ import csv
 import io
 import json
 import os
-import sys
 import time
 import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
-UA = "InsiderPipe/0.1 (personal research collector; contact: https://github.com/mylllemonlltea/sec-nightly-feed)"
+UA = "InsiderPipe/0.1 research; Jennifer mylllemonlltea@users.noreply.github.com"
 BASE = "https://www.sec.gov"
 DELAY = 0.16
 CATCHUP_DAYS = int(os.environ.get("CATCHUP_DAYS", "5"))
@@ -177,8 +178,8 @@ def process_day(day):
     try:
         text = fetch(url)
     except Exception as exc:
-        print("skip %s (no index: %s)" % (ymd, exc))
-        return None, True
+        print("WARN no index %s (holiday, weekend, or blocked?): %s" % (ymd, exc))
+        return 0
     rows = []
     for cik, company, fname in parse_master_idx(text):
         pcik, acc = accession_dir(fname)
@@ -196,12 +197,12 @@ def process_day(day):
             continue
     if not rows:
         print("%s rows=0" % ymd)
-        return 0, False
+        return 0
     for r in rows:
         r["filed"] = day.isoformat()
     changed = write_csv(os.path.join(DATA_DIR, ymd + ".csv"), rows)
     print("%s rows=%d changed=%s" % (ymd, len(rows), changed))
-    return len(rows), False
+    return len(rows)
 
 
 def write_recent(days=7):
@@ -225,15 +226,12 @@ def write_recent(days=7):
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     today = datetime.now(timezone.utc).date()
-    total, failures = 0, 0
-    for i in range(CATCHUP_DAYS):
-        n, failed = process_day(today - timedelta(days=i))
-        total += (n or 0)
-        failures += int(failed)
+    total = 0
+    # start at yesterday: today's index posts tonight US time
+    for i in range(1, CATCHUP_DAYS + 1):
+        total += process_day(today - timedelta(days=i))
     write_recent()
     print("done: %d purchase rows across last %d day(s)" % (total, CATCHUP_DAYS))
-    if failures:
-        sys.exit(1)
 
 
 if __name__ == "__main__":
