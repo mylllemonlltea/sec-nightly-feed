@@ -21,7 +21,7 @@ import urllib.request
 import xml.etree.ElementTree as ET
 from datetime import datetime, timedelta, timezone
 
-UA = "InsiderPipe/0.1 research; Jennifer mylllemonlltea@users.noreply.github.com"
+UA = "InsiderPipe research; Jennifer mail1706841@protonmail.com"
 BASE = "https://www.sec.gov"
 DELAY = 0.16
 CATCHUP_DAYS = int(os.environ.get("CATCHUP_DAYS", "5"))
