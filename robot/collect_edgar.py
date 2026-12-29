@@ -6,7 +6,8 @@ Form 4 XML, extracts open-market purchases, and writes:
   data/YYYYMMDD.csv  - one file per filing date (backtest history)
   data/recent.csv    - merged last 7 days (live feed)
 
-SEC fair-access policy: declared User-Agent (name + email), ~6 req/sec.
+SEC fair-access policy: declared User-Agent (name + email), 4 parallel
+workers (well under SEC's 10 requests/second cap).
 Missing daily indexes (holidays, weekends, not-yet-published) are skipped
 with a WARN line, not treated as failures.
 Idempotent: safe to re-run; unchanged files are not rewritten.
@@ -17,13 +18,15 @@ import io
 import json
 import os
 import time
+import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timedelta, timezone
 
 UA = "InsiderPipe research; Jennifer mail1706841@protonmail.com"
 BASE = "https://www.sec.gov"
-DELAY = 0.16
+WORKERS = 4
 CATCHUP_DAYS = int(os.environ.get("CATCHUP_DAYS", "5"))
 DATA_DIR = "data"
 COLUMNS = ["ticker", "traded", "filed", "code", "shares", "price", "usd",
@@ -35,8 +38,15 @@ def fetch(url, tries=3):
     for i in range(tries):
         try:
             req = urllib.request.Request(url, headers={"User-Agent": UA})
-            with urllib.request.urlopen(req, timeout=45) as resp:
+            with urllib.request.urlopen(req, timeout=30) as resp:
                 return resp.read().decode("utf-8", "replace")
+        except urllib.error.HTTPError as exc:
+            # 403/404 will not fix themselves on retry (missing index file
+            # or undeclared-tool block); fail fast instead of stalling.
+            if exc.code in (403, 404):
+                raise RuntimeError("fetch failed %s: HTTP %s" % (url, exc.code))
+            last = exc
+            time.sleep(1.5 * (i + 1))
         except Exception as exc:
             last = exc
             time.sleep(1.5 * (i + 1))
@@ -112,7 +122,7 @@ def parse_form4(xml_text):
     for cand in root:
         if local(cand) == "reportingOwner":
             rel = child(cand, "reportingOwnerRelationship")
-            if rel is not None and val(child(rel, "isOfficer")).lower() == "true":
+            if rel is not None and val(child(rel, "isOfficer")).lower() in ("true", "1"):
                 owner = cand
                 break
             if owner is None:
@@ -121,9 +131,9 @@ def parse_form4(xml_text):
     title = ""
     if owner is not None:
         rel = child(owner, "reportingOwnerRelationship")
-        officer = val(child(rel, "isOfficer")).lower() == "true"
-        director = val(child(rel, "isDirector")).lower() == "true"
-        tenpct = val(child(rel, "isTenPercentOwner")).lower() == "true"
+        officer = val(child(rel, "isOfficer")).lower() in ("true", "1")
+        director = val(child(rel, "isDirector")).lower() in ("true", "1")
+        tenpct = val(child(rel, "isTenPercentOwner")).lower() in ("true", "1")
         title = val(child(rel, "officerTitle"))
 
     table = child(root, "nonDerivativeTable")
@@ -133,11 +143,12 @@ def parse_form4(xml_text):
     for tx in table:
         if local(tx) != "nonDerivativeTransaction":
             continue
-        if val(child(tx, "transactionCode")).upper() != "P":
+        coding = child(tx, "transactionCoding")
+        if val(child(coding, "transactionCode")).upper() != "P":
             continue
         amounts = child(tx, "transactionAmounts")
         shares = val(child(amounts, "transactionShares"))
-        price = val(child(tx, "transactionPricePerShare"))
+        price = val(child(amounts, "transactionPricePerShare"))
         traded = val(child(tx, "transactionDate"))
         try:
             sh = float(shares or 0)
@@ -170,6 +181,20 @@ def write_csv(path, rows):
     return True
 
 
+def collect_filing(entry):
+    cik, company, fname = entry
+    pcik, acc = accession_dir(fname)
+    if not acc:
+        return []
+    rows = []
+    for xp in xml_paths_for(pcik, acc, fname):
+        try:
+            rows.extend(parse_form4(fetch(BASE + "/Archives/" + xp)))
+        except Exception:
+            continue
+    return rows
+
+
 def process_day(day):
     ymd = day.strftime("%Y%m%d")
     qtr = (day.month - 1) // 3 + 1
@@ -178,30 +203,25 @@ def process_day(day):
     try:
         text = fetch(url)
     except Exception as exc:
-        print("WARN no index %s (holiday, weekend, or blocked?): %s" % (ymd, exc))
+        print("WARN no index %s (holiday, weekend, or blocked?): %s" % (ymd, exc),
+              flush=True)
         return 0
+    entries = parse_master_idx(text)
+    print("%s filings=%d collecting..." % (ymd, len(entries)), flush=True)
     rows = []
-    for cik, company, fname in parse_master_idx(text):
-        pcik, acc = accession_dir(fname)
-        if not acc:
-            continue
-        time.sleep(DELAY)
-        try:
-            for xp in xml_paths_for(pcik, acc, fname):
-                time.sleep(DELAY)
-                try:
-                    rows.extend(parse_form4(fetch(BASE + "/" + xp)))
-                except Exception:
-                    continue
-        except Exception:
-            continue
+    with ThreadPoolExecutor(max_workers=WORKERS) as pool:
+        for i, found in enumerate(pool.map(collect_filing, entries), 1):
+            rows.extend(found)
+            if i % 200 == 0:
+                print("%s progress %d/%d filings, %d purchase rows so far"
+                      % (ymd, i, len(entries), len(rows)), flush=True)
     if not rows:
-        print("%s rows=0" % ymd)
+        print("%s rows=0" % ymd, flush=True)
         return 0
     for r in rows:
         r["filed"] = day.isoformat()
     changed = write_csv(os.path.join(DATA_DIR, ymd + ".csv"), rows)
-    print("%s rows=%d changed=%s" % (ymd, len(rows), changed))
+    print("%s rows=%d changed=%s" % (ymd, len(rows), changed), flush=True)
     return len(rows)
 
 
@@ -220,7 +240,7 @@ def write_recent(days=7):
             seen.add(k)
             out.append(r)
     changed = write_csv(os.path.join(DATA_DIR, "recent.csv"), out)
-    print("recent.csv rows=%d changed=%s" % (len(out), changed))
+    print("recent.csv rows=%d changed=%s" % (len(out), changed), flush=True)
 
 
 def main():
@@ -231,7 +251,8 @@ def main():
     for i in range(1, CATCHUP_DAYS + 1):
         total += process_day(today - timedelta(days=i))
     write_recent()
-    print("done: %d purchase rows across last %d day(s)" % (total, CATCHUP_DAYS))
+    print("done: %d purchase rows across last %d day(s)" % (total, CATCHUP_DAYS),
+          flush=True)
 
 
 if __name__ == "__main__":
