@@ -22,6 +22,7 @@ import urllib.error
 import urllib.request
 import xml.etree.ElementTree as ET
 from concurrent.futures import ThreadPoolExecutor
+from collections import Counter
 from datetime import datetime, timedelta, timezone
 
 UA = "InsiderPipe research; Jennifer mail1706841@protonmail.com"
@@ -181,6 +182,30 @@ def write_csv(path, rows):
     return True
 
 
+def merge_rows(existing, new):
+    """Union of two row sets: for each distinct row keep the larger count,
+    so a flaky re-collection can never remove rows a previous run caught,
+    while joint-filer duplicate rows keep their multiplicity."""
+    def key(r):
+        return tuple(str(r.get(c, "")) for c in COLUMNS)
+    have = Counter(map(key, existing))
+    got = Counter(map(key, new))
+    by_key = {}
+    for r in existing + new:
+        by_key.setdefault(key(r), r)
+    out = []
+    for k in sorted(set(have) | set(got)):
+        out.extend([by_key[k]] * max(have[k], got[k]))
+    return out
+
+
+def load_csv(path):
+    if not os.path.exists(path):
+        return []
+    with open(path, "r", encoding="utf-8") as fh:
+        return list(csv.DictReader(fh))
+
+
 def collect_filing(entry):
     cik, company, fname = entry
     pcik, acc = accession_dir(fname)
@@ -220,7 +245,9 @@ def process_day(day):
         return 0
     for r in rows:
         r["filed"] = day.isoformat()
-    changed = write_csv(os.path.join(DATA_DIR, ymd + ".csv"), rows)
+    path = os.path.join(DATA_DIR, ymd + ".csv")
+    rows = merge_rows(load_csv(path), rows)
+    changed = write_csv(path, rows)
     print("%s rows=%d changed=%s" % (ymd, len(rows), changed), flush=True)
     return len(rows)
 
