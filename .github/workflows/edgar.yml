@@ -8,6 +8,12 @@ on:
       days:
         description: "Catch-up days (raise for backfill, e.g. 60)"
         default: "5"
+      start:
+        description: "Backfill start date YYYYMMDD (optional; overrides days)"
+        default: ""
+      end:
+        description: "Backfill end date YYYYMMDD (optional; defaults to yesterday)"
+        default: ""
 permissions:
   contents: write
 concurrency:
@@ -25,6 +31,8 @@ jobs:
         run: python robot/collect_edgar.py
         env:
           CATCHUP_DAYS: ${{ github.event.inputs.days || '5' }}
+          BACKFILL_START: ${{ github.event.inputs.start || '' }}
+          BACKFILL_END: ${{ github.event.inputs.end || '' }}
       - name: commit data
         run: |
           git config user.name "edgar-bot"
