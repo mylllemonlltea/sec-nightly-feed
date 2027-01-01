@@ -273,13 +273,23 @@ def write_recent(days=7):
 def main():
     os.makedirs(DATA_DIR, exist_ok=True)
     today = datetime.now(timezone.utc).date()
+    start = (os.environ.get("BACKFILL_START") or "").strip()
+    end = (os.environ.get("BACKFILL_END") or "").strip()
+    if start:
+        d0 = datetime.strptime(start, "%Y%m%d").date()
+        d1 = datetime.strptime(end, "%Y%m%d").date() if end else today - timedelta(days=1)
+        days = []
+        d = d1
+        while d >= d0:
+            days.append(d)
+            d -= timedelta(days=1)
+    else:
+        days = [today - timedelta(days=i) for i in range(1, CATCHUP_DAYS + 1)]
     total = 0
-    # start at yesterday: today's index posts tonight US time
-    for i in range(1, CATCHUP_DAYS + 1):
-        total += process_day(today - timedelta(days=i))
+    for day in days:
+        total += process_day(day)
     write_recent()
-    print("done: %d purchase rows across last %d day(s)" % (total, CATCHUP_DAYS),
-          flush=True)
+    print("done: %d purchase rows across %d day(s)" % (total, len(days)), flush=True)
 
 
 if __name__ == "__main__":
