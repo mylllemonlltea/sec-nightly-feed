@@ -246,9 +246,10 @@ def process_year(year):
                 break
             n += 1
             acc = path.rsplit("/", 1)[-1].replace(".txt", "")
+            acc_nd = acc.replace("-", "")
             try:
                 doc = json.loads(fetch("%s/Archives/edgar/data/%s/%s/index.json"
-                                       % (BASE, cik, acc)))
+                                       % (BASE, cik, acc_nd)))
             except Exception as exc:
                 print("WARN index %s %s" % (acc, exc))
                 continue
@@ -260,7 +261,7 @@ def process_year(year):
                 continue
             try:
                 fdoc = fetch("%s/Archives/edgar/data/%s/%s/%s"
-                             % (BASE, cik, acc, fname))
+                             % (BASE, cik, acc_nd, fname))
             except Exception as exc:
                 print("WARN feefetch %s %s" % (acc, exc))
                 rows.append([filed, "", cik, "", company, acc, "", "", "",
