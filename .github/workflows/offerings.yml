@@ -1,0 +1,28 @@
+name: offerings
+on:
+  workflow_dispatch:
+    inputs:
+      years:
+        default: "2024"
+      max:
+        default: "0"
+permissions:
+  contents: write
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - run: python robot/collect_offerings.py
+        env:
+          OFFER_YEARS: ${{ github.event.inputs.years }}
+          OFFER_MAX: ${{ github.event.inputs.max }}
+      - run: |
+          git config user.name edgar-bot
+          git config user.email actions@users.noreply.github.com
+          git add data/offerings/
+          git diff --cached --quiet || (git commit -m "offerings data" && git push)
