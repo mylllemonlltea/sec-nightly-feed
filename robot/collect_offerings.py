@@ -68,6 +68,7 @@ def parse_idx(text):
     """Rows of EDGAR's quarterly form.idx for Form 424B5."""
     out = []
     for line in text.splitlines():
+        line = line.rstrip()
         if not line.endswith(".txt"):
             continue
         parts = line.split(None, 1)
